@@ -7,14 +7,16 @@ dependencies beyond the Visual Studio Build Tools.
 ## Use
 
 1. Copy `config.example.txt` to `config.txt` and fill it in.
-2. List sections in `courses.txt`, one per line. `CMSC320-0201` watches one
-   section, `CMSC320` watches all of them. Edits apply while it is running.
+2. List rules in `courses.txt`, one per line. Edits apply while it is running.
+   - `CMSC320-0201` alerts when a seat opens (`CMSC320` covers every section).
+   - `CMSC320-0101 <= 10` alerts when at most 10 seats remain.
 3. `.\build.bat`
 4. `.\watcher.exe --test` sends a test alert.
 5. `.\watcher.exe` runs until Ctrl+C.
 
 You get one alert each time a section goes from full to open, plus one at
-startup if it is already open. Failed pushes are retried.
+startup if it is already open. Low-seat rules alert once, then re-arm when the
+count climbs more than 5 above the limit. Failed pushes are retried.
 
 The PC must stay on and online. The watcher blocks idle sleep, but closing a
 laptop lid can still put it to sleep.

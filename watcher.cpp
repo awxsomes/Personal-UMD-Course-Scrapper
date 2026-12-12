@@ -1,5 +1,5 @@
 // UMD seat watcher: polls Testudo's Schedule of Classes and alerts through ntfy
-// (push + email) when a watched section has an open seat.
+// (push + email) when a watched section opens up or runs low.
 //
 //   watcher          run until Ctrl+C
 //   watcher --test   send one test alert and exit
@@ -31,7 +31,9 @@ struct Config {
 
 struct Section { int open = 0, total = 0, waitlist = 0; };
 struct Watch {
-    bool open = false, missing = false;
+    string id;       // "CMSC320-0201", or "CMSC320" for every section
+    int limit = -1;  // -1: alert when a seat opens; else alert when open seats <= limit
+    bool alerted = false, missing = false;
     ULONGLONG lastAttempt = 0;
 };
 using Seats = std::map<string, Section>;  // "CMSC320-0201" -> seats
@@ -82,21 +84,33 @@ static bool loadConfig(Config& c) {
     return false;
 }
 
-// "cmsc320 0201" / "CMSC320-0201" -> "CMSC320-0201". "CMSC320" = any section.
+// One rule per line, keyed by its normalized text:
+//   CMSC320-0201         alert when a seat opens ("CMSC320" = any section)
+//   CMSC320-0101 <= 10   alert when at most 10 seats remain
 static std::map<string, Watch> loadCourses(const std::map<string, Watch>& old) {
     std::map<string, Watch> out;
     for (const string& line : readLines("courses.txt")) {
-        string id;
-        for (unsigned char ch : line)
-            if (isalnum(ch)) id += (char)toupper(ch);
-        if (id.size() != 7 && id.size() != 8 && id.size() != 11 && id.size() != 12) {
-            log("courses.txt: ignoring '" + line + "' (expected e.g. CMSC320-0201)");
+        size_t le = line.find("<=");
+        Watch w;
+        for (unsigned char ch : line.substr(0, le))
+            if (isalnum(ch)) w.id += (char)toupper(ch);
+        size_t len = w.id.size();
+        bool ok = len == 7 || len == 8 || len == 11 || len == 12;
+        if (le != string::npos) {
+            string num = trim(line.substr(le + 2));
+            ok = ok && !num.empty() && num.size() <= 4 &&
+                 num.find_first_not_of("0123456789") == string::npos;
+            w.limit = atoi(num.c_str());
+        }
+        if (!ok) {
+            log("courses.txt: ignoring '" + line + "' (expected CMSC320-0201 or CMSC320-0101 <= 10)");
             continue;
         }
-        if (id.size() > 8) id.insert(id.size() - 4, "-");
-        auto it = old.find(id);
-        out[id] = it == old.end() ? Watch{} : it->second;
-        if (it == old.end()) log("Watching " + id);
+        if (len > 8) w.id.insert(len - 4, "-");
+        string key = w.limit < 0 ? w.id : w.id + " <= " + std::to_string(w.limit);
+        auto it = old.find(key);
+        if (it == old.end()) log("Watching " + key);
+        out[key] = it == old.end() ? w : it->second;
     }
     return out;
 }
@@ -209,7 +223,9 @@ static string describe(const string& id, const Section& s) {
            " seats open, waitlist " + std::to_string(s.waitlist);
 }
 
-static void check(Http& http, const Config& c, const string& id, Watch& w, const Seats& seats) {
+static void check(Http& http, const Config& c, Watch& w, const Seats& seats) {
+    const string& id = w.id;
+    const bool low = w.limit >= 0;
     string detail;
     int open = 0;
     bool found = false;
@@ -218,7 +234,7 @@ static void check(Http& http, const Config& c, const string& id, Watch& w, const
         if (key != id && key.rfind(id + "-", 0) != 0) continue;
         found = true;
         open += std::max(0, s.open);
-        if (s.open > 0) detail += (detail.empty() ? "" : "\n") + describe(key, s);
+        if (s.open > 0 || low) detail += (detail.empty() ? "" : "\n") + describe(key, s);
     }
     if (found == w.missing) {
         w.missing = !found;
@@ -226,14 +242,25 @@ static void check(Http& http, const Config& c, const string& id, Watch& w, const
                   : "WARNING: " + id + " not found in term " + c.term + " (check courses.txt / term)");
     }
     if (!found) return;
-    if (!open) {
-        if (w.open) log(id + " is full again");
-        w.open = false;
-    } else if (!w.open && (!w.lastAttempt || GetTickCount64() - w.lastAttempt > 10000)) {
-        // Stays "not open" until a push succeeds, so failed alerts are retried.
-        w.open = notify(http, c, id + " has an open seat!", detail);
-        w.lastAttempt = w.open ? 0 : GetTickCount64();
+
+    if (w.alerted) {
+        // Low-seat rules need a 5 seat margin to re-arm, so hovering around the
+        // limit does not use up the daily email quota.
+        if (low ? open > w.limit + 5 : open == 0) {
+            w.alerted = false;
+            log(low ? id + " is back up to " + std::to_string(open) + " open seats"
+                    : id + " is full again");
+        }
+        return;
     }
+    if (low ? open > w.limit : open == 0) return;
+    if (w.lastAttempt && GetTickCount64() - w.lastAttempt <= 10000) return;
+    string title = !low   ? id + " has an open seat!"
+                   : open ? id + " is down to " + std::to_string(open) + (open == 1 ? " seat" : " seats")
+                          : id + " is full";
+    // Only marked alerted once a push succeeds, so failed alerts are retried.
+    w.alerted = notify(http, c, title, detail);
+    w.lastAttempt = w.alerted ? 0 : GetTickCount64();
 }
 
 int main(int argc, char** argv) {
@@ -264,7 +291,7 @@ int main(int argc, char** argv) {
 
         if (!watches.empty()) {
             std::set<string> courses;
-            for (auto& w : watches) courses.insert(w.first.substr(0, w.first.find('-')));
+            for (auto& [key, w] : watches) courses.insert(w.id.substr(0, w.id.find('-')));
             string ids, html;
             for (auto& id : courses) ids += (ids.empty() ? "" : ",") + id;
 
@@ -273,9 +300,9 @@ int main(int argc, char** argv) {
             if (st == 200) {
                 backoff = 0;
                 Seats seats = parse(html);
-                for (auto& [id, w] : watches) {
-                    check(http, cfg, id, w, seats);
-                    if (n == 1 && seats.count(id)) log(describe(id, seats[id]));
+                for (auto& [key, w] : watches) {
+                    check(http, cfg, w, seats);
+                    if (n == 1 && seats.count(w.id)) log(describe(w.id, seats[w.id]));
                 }
             } else {
                 // Ease off if the server complains; retry at normal speed if the network dropped.

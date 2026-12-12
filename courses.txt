@@ -1,1 +1,2 @@
-CMSC320-0201
+CMSC320-0201          # alert when a seat opens
+CMSC320-0101 <= 10    # alert when at most 10 seats remain
