@@ -1,0 +1,6 @@
+# Copy to config.txt (which git ignores) and fill in.
+term = 202701              # 202701 = Spring 2027, 202708 = Fall 2027
+ntfy_topic = your-topic
+email = you@example.com
+ntfy_token =               # needed for email, see README
+interval_seconds = 3
