@@ -42,7 +42,7 @@ static void log(const string& msg) {
     localtime_s(&lt, &t);
     char ts[32];
     strftime(ts, sizeof ts, "%m-%d %H:%M:%S", &lt);
-    printf("\r[%s] %-60s\n", ts, msg.c_str());
+    printf("[%s] %s\n", ts, msg.c_str());
     fflush(stdout);
 }
 
@@ -277,8 +277,6 @@ int main(int argc, char** argv) {
                     check(http, cfg, id, w, seats);
                     if (n == 1 && seats.count(id)) log(describe(id, seats[id]));
                 }
-                printf("\rcheck #%llu ok, %llu ms   ", n, GetTickCount64() - start);
-                fflush(stdout);
             } else {
                 // Ease off if the server complains; retry at normal speed if the network dropped.
                 backoff = st ? std::min(60, std::max(cfg.interval, backoff) * 2) : 0;
